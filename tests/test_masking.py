@@ -209,8 +209,13 @@ def test_spherical_mask_is_the_default(simulation, tmp_path, monkeypatch):
 
     assert np.array_equal(masked.group_count, default.group_count)
     # The molecule has two motions: the coordinates beyond them are noise.
+    # The sphere of the volume is made of voxels, so the two analyses
+    # agree as far as that lets them, and tell the motions equally well.
     same = _explained(masked.coordinates, default.coordinates[:, :2])
-    assert np.all(same > 0.97)
+    assert np.all(same > 0.9)
+    found = _explained(masked.coordinates, simulation.latent)
+    expected = _explained(default.coordinates, simulation.latent)
+    assert np.allclose(found, expected, atol=0.02)
     assert np.allclose(masked.variances[:2], default.variances[:2], rtol=0.05)
 
     # The same mask through the command line.
