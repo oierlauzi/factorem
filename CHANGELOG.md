@@ -6,6 +6,9 @@
   frame of the consensus map. The images of each projection direction are
   then analysed within the shadow that the mask casts along it, in place
   of the disc of a sphere around the particle, which stays the default.
+- `factorem mask` makes such a mask from the consensus map: the largest
+  piece of the map above a share of its maximum at a given resolution, and
+  a margin around it.
 
 ## 0.1.0
 

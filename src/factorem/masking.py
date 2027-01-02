@@ -8,6 +8,10 @@ the same disc in every direction.
 A mask is kept as the distance of each voxel to it. The distance of a
 pixel to the shadow is the smallest one along its line of sight, so one
 volume gives the soft-edged shadow of any direction.
+
+A mask can be made from the consensus map: what stands out of the map at
+the resolution of the analysis, and a margin around it for the parts that
+move, which are faint in a consensus.
 """
 
 from __future__ import annotations
@@ -26,6 +30,10 @@ MASK_THRESHOLD = 0.5
 """A voxel belongs to the mask when its value is above this share of the
 largest one. A line of sight belongs to the shadow when it crosses any
 such voxel."""
+
+MAP_THRESHOLD = 0.2
+"""A voxel of a map belongs to the particle when the map, at the
+resolution of the mask, is above this share of its maximum there."""
 
 # Geometry is cheap, but GPUs default to reduced-precision float32 products,
 # which would misplace pixels by a noticeable fraction.
@@ -95,6 +103,83 @@ class SolventMask:
         return cls(distance, pixel_size)
 
     @classmethod
+    def from_map(
+        cls,
+        values: np.ndarray,
+        pixel_size: float,
+        resolution: float,
+        threshold: float = MAP_THRESHOLD,
+        dilation: float | None = None,
+    ) -> SolventMask:
+        """The particle in a map, and a margin around it.
+
+        The map is low-pass filtered, the largest piece of it above a
+        share of its maximum is kept, and every voxel within a margin of
+        that piece is added to it.
+
+        Args:
+            values: The map, ``(z, y, x)``, with the particle brighter
+                than the solvent.
+            pixel_size: Size of its voxels [A].
+            resolution: Resolution that the map is filtered to [A], by a
+                Gaussian that halves the amplitude at it.
+            threshold: Share of the maximum of the filtered map above
+                which a voxel belongs to the particle.
+            dilation: Width of the margin [A]. Defaults to two resolution
+                elements, since what moves is faint in a consensus map
+                and a tight mask would cut it.
+
+        Raises:
+            ValueError: If the map is not cubic, holds no particle, or an
+                argument is out of its range.
+        """
+        values = np.asarray(values, dtype=np.float64)
+        if values.ndim != 3 or len(set(values.shape)) != 1:
+            raise ValueError(
+                'The map has to be a cubic volume, and its shape is '
+                f'{values.shape}.'
+            )
+        if not (np.isfinite(pixel_size) and pixel_size > 0.0):
+            raise ValueError('The voxel size of the map is not known.')
+        if not resolution > 0.0:
+            raise ValueError('The resolution of the mask must be positive.')
+        if not 0.0 < threshold < 1.0:
+            raise ValueError(
+                'The threshold of the mask is a share of the maximum of '
+                f'the map, between zero and one, and it is {threshold}.'
+            )
+        if dilation is None:
+            dilation = 2.0 * resolution
+        if not dilation >= 0.0:
+            raise ValueError('The margin of the mask cannot be negative.')
+        if not np.isfinite(values).all():
+            raise ValueError('The map holds values that are not numbers.')
+
+        frequency = [
+            np.fft.fftfreq(values.shape[0], pixel_size),
+            np.fft.fftfreq(values.shape[1], pixel_size),
+            np.fft.rfftfreq(values.shape[2], pixel_size),
+        ]
+        z, y, x = np.meshgrid(*frequency, indexing='ij', sparse=True)
+        # A Gaussian does not ring, so nothing but the map crosses the
+        # threshold.
+        gain = np.exp2(-(x * x + y * y + z * z) * resolution**2)
+        axes = (0, 1, 2)
+        smooth = np.fft.irfftn(
+            np.fft.rfftn(values, axes=axes) * gain, s=values.shape, axes=axes
+        )
+        top = float(smooth.max())
+        if not top > 0.0:
+            raise ValueError('The map holds nothing brighter than zero.')
+        pieces, count = ndimage.label(smooth > threshold * top)
+        sizes = np.bincount(pieces.ravel())[1:]
+        if count == 0:
+            raise ValueError('The map holds nothing above the threshold.')
+        largest = pieces == 1 + int(np.argmax(sizes))
+        distance = ndimage.distance_transform_edt(~largest) * pixel_size
+        return cls(np.maximum(distance - dilation, 0.0), pixel_size)
+
+    @classmethod
     def read(cls, path: str | os.PathLike[str]) -> SolventMask:
         """Read a mask from an MRC file, with the voxel size of its header.
 
@@ -102,15 +187,14 @@ class SolventMask:
             ValueError: If the file holds no cubic volume, no mask or no
                 voxel size.
         """
-        pixel_size = _mrc_pixel_size(path)
-        if not (np.isfinite(pixel_size) and pixel_size > 0.0):
-            raise ValueError(
-                f'The header of {os.fspath(path)} states no voxel size, '
-                'which is needed to match the mask to the particles.'
-            )
-        return cls.from_volume(
-            np.asarray(vio.read(os.fspath(path))), pixel_size
-        )
+        return cls.from_volume(*read_map(path))
+
+    def write(self, path: str | os.PathLike[str]) -> None:
+        """Write the mask to an MRC file: one within it and zero outside,
+        with the voxel size in the header."""
+        inside = (self.distance <= 0.0).astype(np.float32)
+        vio.write_single(inside, os.fspath(path))
+        _set_mrc_pixel_size(path, self.pixel_size)
 
     def on_grid(self, box_size: int, pixel_size: float) -> np.ndarray:
         """The distance to the mask on another box with the same centre.
@@ -161,6 +245,34 @@ def _mrc_pixel_size(path: str | os.PathLike[str]) -> float:
     sampling = int(np.frombuffer(header, order + 'i4', 1, offset=28)[0])
     cell = float(np.frombuffer(header, order + 'f4', 1, offset=40)[0])
     return cell / sampling if sampling > 0 else float('nan')
+
+
+def _set_mrc_pixel_size(
+    path: str | os.PathLike[str], pixel_size: float
+) -> None:
+    """State the voxel size [A] of an MRC file in its header."""
+    with open(path, 'r+b') as file:
+        header = file.read(224)
+        order = '>' if header[212:214] == b'\x11\x11' else '<'
+        grid = np.frombuffer(header, order + 'i4', 3, offset=0)
+        file.seek(28)
+        file.write(grid.astype(order + 'i4').tobytes())
+        file.write((grid * pixel_size).astype(order + 'f4').tobytes())
+
+
+def read_map(path: str | os.PathLike[str]) -> tuple[np.ndarray, float]:
+    """Read a volume and the voxel size [A] of its header from an MRC
+    file.
+
+    Raises:
+        ValueError: If the header states no voxel size.
+    """
+    pixel_size = _mrc_pixel_size(path)
+    if not (np.isfinite(pixel_size) and pixel_size > 0.0):
+        raise ValueError(
+            f'The header of {os.fspath(path)} states no voxel size.'
+        )
+    return np.asarray(vio.read(os.fspath(path))), pixel_size
 
 
 def depth_grid(box_size: int) -> np.ndarray:

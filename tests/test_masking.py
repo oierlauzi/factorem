@@ -258,3 +258,78 @@ def test_mask_changes_what_is_analysed(simulation):
     explained = _explained(embedding.coordinates, simulation.latent)
     assert explained[0] > 0.45
     assert explained[0] > explained[1] + 0.2
+
+
+def _map(size=48, pixel_size=4.0):
+    """A ball at the centre, a fainter and smaller one far from it, and a
+    little noise, with the distance of each voxel to the centre [A]."""
+    grid = (np.arange(size) - size / 2) * pixel_size
+    z, y, x = np.meshgrid(grid, grid, grid, indexing='ij', sparse=True)
+    reach = np.sqrt(x * x + y * y + z * z)
+    far = np.sqrt((x - 72.0) ** 2 + y * y + z * z)
+    values = 1.0 * (reach <= 28.0) + 0.6 * (far <= 10.0)
+    noise = np.random.default_rng(0).normal(0.0, 0.05, values.shape)
+    return values + noise, reach, far
+
+
+def test_mask_from_map():
+    values, reach, far = _map()
+    mask = SolventMask.from_map(values, 4.0, resolution=16.0, dilation=12.0)
+    inside = mask.distance == 0.0
+    # The ball and its margin, give or take what the filter blurs, and
+    # nothing of the piece apart from it.
+    assert inside[reach <= 28.0 + 6.0].all()
+    assert not inside[reach > 28.0 + 12.0 + 10.0].any()
+    assert not inside[far <= 10.0].any()
+
+    # The margin is two resolution elements unless it is stated.
+    wide = SolventMask.from_map(values, 4.0, resolution=16.0)
+    stated = SolventMask.from_map(values, 4.0, resolution=16.0, dilation=32.0)
+    assert np.array_equal(wide.distance, stated.distance)
+    assert (wide.distance == 0.0)[inside].all()
+    assert (wide.distance == 0.0).sum() > inside.sum()
+
+    tight = SolventMask.from_map(
+        values, 4.0, resolution=16.0, threshold=0.8, dilation=0.0
+    )
+    bare = SolventMask.from_map(values, 4.0, resolution=16.0, dilation=0.0)
+    assert (bare.distance == 0.0)[tight.distance == 0.0].all()
+    assert (tight.distance == 0.0).sum() < (bare.distance == 0.0).sum()
+    assert inside[bare.distance == 0.0].all()
+
+
+def test_mask_from_map_fails_clearly():
+    values, _, _ = _map(16)
+    with pytest.raises(ValueError, match='cubic'):
+        SolventMask.from_map(values[:8], 4.0, resolution=16.0)
+    with pytest.raises(ValueError, match='voxel size'):
+        SolventMask.from_map(values, 0.0, resolution=16.0)
+    with pytest.raises(ValueError, match='threshold'):
+        SolventMask.from_map(values, 4.0, resolution=16.0, threshold=1.5)
+    with pytest.raises(ValueError, match='margin'):
+        SolventMask.from_map(values, 4.0, resolution=16.0, dilation=-1.0)
+    with pytest.raises(ValueError, match='brighter than zero'):
+        SolventMask.from_map(-np.abs(values), 4.0, resolution=16.0)
+
+
+def test_mask_command(tmp_path, capsys):
+    values, _, _ = _map()
+    source, target = tmp_path / 'map.mrc', tmp_path / 'mask.mrc'
+    _write_mask(source, values, 4.0)
+    assert main(['mask', str(source), str(target), '--dilation', '12']) == 0
+    written = SolventMask.read(target)
+    expected = SolventMask.from_map(
+        values.astype(np.float32), 4.0, resolution=16.0, dilation=12.0
+    )
+    assert written.pixel_size == pytest.approx(4.0)
+    assert np.array_equal(written.distance == 0.0, expected.distance == 0.0)
+
+    arguments = build_parser().parse_args(['mask', 'map.mrc', 'mask.mrc'])
+    assert arguments.resolution == 16.0
+    assert arguments.threshold == 0.2
+    assert arguments.dilation is None
+
+    # A map whose header does not state the size of its voxels.
+    _write_mask(source, values, 0.0)
+    assert main(['mask', str(source), str(target)]) == 1
+    assert 'voxel size' in capsys.readouterr().err

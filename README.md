@@ -63,6 +63,24 @@ directions it was analysed with.
 | `--scratch` | none | Directory to keep the working images in, instead of in memory. |
 | `-v` | | Report the progress. |
 
+Without `--mask` the particle is taken to fill a sphere. A mask that
+follows the particle can be made from the consensus map:
+
+```sh
+factorem mask consensus.mrc mask.mrc
+factorem analyze particles.star embedded.star --diameter 180 --mask mask.mrc
+```
+
+It is the largest piece of the map that stands out once the map is
+low-pass filtered, and a margin around it for the parts that move, which
+are faint in a consensus.
+
+| Option | Default | |
+|---|---|---|
+| `--resolution` | 16 | Resolution that the map is low-pass filtered to [Å], which would be that of the analysis. |
+| `--threshold` | 0.2 | Share of the maximum of the filtered map above which a voxel belongs to the particle. |
+| `--dilation` | twice the resolution | Width of the margin added around the particle [Å]. |
+
 The same from Python:
 
 ```python
