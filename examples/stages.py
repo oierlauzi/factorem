@@ -53,7 +53,11 @@ def main() -> None:
         particles,
         groups,
         resolution=args.resolution,
-        mask_diameter=design.mask_scale * args.diameter,
+        mask=factorem.SolventMask.sphere(
+            0.5 * design.mask_scale * args.diameter,
+            stack.box_size,
+            stack.pixel_size,
+        ),
         components=internal,
         embedder=factorem.ProbabilisticPCA(),
     )

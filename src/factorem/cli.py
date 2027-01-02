@@ -80,6 +80,15 @@ def _add_analyze(commands: Any, shared: argparse.ArgumentParser) -> None:
         help='Coordinates to give each particle (default: %(default)s).',
     )
     parser.add_argument(
+        '--mask',
+        metavar='PATH',
+        help='MRC file with a solvent mask: a volume, in the frame of the '
+        'consensus map, that is above half of its maximum where the '
+        'particle may be. It is resampled to the particles by the voxel '
+        'size of its header (default: a sphere 1.25 times as wide as the '
+        'particle).',
+    )
+    parser.add_argument(
         '--embedding',
         choices=EMBEDDINGS,
         default=EMBEDDINGS[0],
@@ -120,6 +129,7 @@ def _add_analyze(commands: Any, shared: argparse.ArgumentParser) -> None:
 def _analyze(args: argparse.Namespace) -> int:
     from .embedding import Embedder, MahalanobisMDS, ProbabilisticPCA
     from .io import StarDataset, StarFormatError
+    from .masking import SolventMask
     from .pipeline import analyze
     from .synchronization import (
         BurerMonteiroSynchronizer,
@@ -139,11 +149,13 @@ def _analyze(args: argparse.Namespace) -> int:
     )
     try:
         dataset = StarDataset.read(args.input, root=args.root)
+        mask = SolventMask.read(args.mask) if args.mask else None
         embedding = analyze(
             dataset.particles,
             diameter=args.diameter,
             resolution=args.resolution,
             components=args.components,
+            mask=mask,
             embedder=embedder,
             synchronizer=synchronizer,
             device=args.device,
@@ -153,6 +165,90 @@ def _analyze(args: argparse.Namespace) -> int:
         print(f'factorem: error: {error}', file=sys.stderr)
         return 1
     dataset.write(args.output, embedding.coordinates, embedding.group_count)
+    return 0
+
+
+def _share(text: str) -> float:
+    value = float(text)
+    if not 0.0 < value < 1.0:
+        raise argparse.ArgumentTypeError(f'{text} is not between zero and one.')
+    return value
+
+
+def _length(text: str) -> float:
+    value = float(text)
+    if not value >= 0.0:
+        raise argparse.ArgumentTypeError(f'{text} is negative.')
+    return value
+
+
+def _add_mask(commands: Any, shared: argparse.ArgumentParser) -> None:
+    parser = commands.add_parser(
+        'mask',
+        parents=[shared],
+        help='Make a solvent mask from the consensus map.',
+        description=(
+            'Make a solvent mask for factorem analyze from the consensus '
+            'map: the largest piece of the map that stands out at a '
+            'modest resolution, and a margin around it for the parts '
+            'that move, which are faint in a consensus.'
+        ),
+    )
+    parser.add_argument(
+        'input',
+        help='MRC file with the consensus map, the particle brighter than '
+        'the solvent, and the voxel size in its header.',
+    )
+    parser.add_argument(
+        'output',
+        help='MRC file to write the mask to: one within it, zero outside.',
+    )
+    parser.add_argument(
+        '--resolution',
+        type=_positive,
+        default=16.0,
+        metavar='ANGSTROMS',
+        help='Resolution that the map is low-pass filtered to, which '
+        'would be that of the analysis (default: %(default)s).',
+    )
+    parser.add_argument(
+        '--threshold',
+        type=_share,
+        default=0.2,
+        metavar='SHARE',
+        help='Share of the maximum of the filtered map above which a '
+        'voxel belongs to the particle (default: %(default)s).',
+    )
+    parser.add_argument(
+        '--dilation',
+        type=_length,
+        metavar='ANGSTROMS',
+        help='Width of the margin added around the particle (default: '
+        'twice the resolution).',
+    )
+    parser.set_defaults(run=_mask)
+
+
+def _mask(args: argparse.Namespace) -> int:
+    from .masking import SolventMask, read_map
+
+    try:
+        values, pixel_size = read_map(args.input)
+        mask = SolventMask.from_map(
+            values,
+            pixel_size,
+            resolution=args.resolution,
+            threshold=args.threshold,
+            dilation=args.dilation,
+        )
+        mask.write(args.output)
+    except (OSError, ValueError) as error:
+        print(f'factorem: error: {error}', file=sys.stderr)
+        return 1
+    inside = mask.distance <= 0.0
+    logging.getLogger(__package__).info(
+        'The mask holds %.1f %% of the box.', 100.0 * inside.mean()
+    )
     return 0
 
 
@@ -246,6 +342,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest='command', metavar='COMMAND', required=True
     )
     _add_analyze(commands, shared)
+    _add_mask(commands, shared)
     _add_annotate(commands, shared)
     return parser
 

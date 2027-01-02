@@ -55,12 +55,31 @@ directions it was analysed with.
 | `--diameter` | required | Diameter of the particle [Å]. |
 | `--resolution` | 16 | Resolution of the analysis [Å]. |
 | `--components` | 6 | Coordinates to give each particle. |
+| `--mask` | a sphere 1.25 times as wide as the particle | MRC file with a solvent mask, in the frame of the consensus map: a volume above half of its maximum where the particle may be. Each projection direction is analysed within the shadow that the mask casts along it. The mask is resampled to the particles by the voxel size of its header. |
 | `--embedding` | `ppca` | How the particles of each direction are embedded: `ppca`, by a probabilistic PCA with the CTF in its model, or `mahalanobis-mds`, by the multidimensional scaling of the Mahalanobis distances between the images. |
 | `--synchronization` | `common-lines` | How the directions are brought to a common frame: `common-lines`, by the common lines of their eigenimages, or `burer-monteiro`, by the particles they share. |
 | `--root` | working directory | Directory that the images named in the STAR file are relative to. |
 | `--device` | first GPU, else CPU | Such as `cpu` or `gpu:1`. |
 | `--scratch` | none | Directory to keep the working images in, instead of in memory. |
 | `-v` | | Report the progress. |
+
+Without `--mask` the particle is taken to fill a sphere. A mask that
+follows the particle can be made from the consensus map:
+
+```sh
+factorem mask consensus.mrc mask.mrc
+factorem analyze particles.star embedded.star --diameter 180 --mask mask.mrc
+```
+
+It is the largest piece of the map that stands out once the map is
+low-pass filtered, and a margin around it for the parts that move, which
+are faint in a consensus.
+
+| Option | Default | |
+|---|---|---|
+| `--resolution` | 16 | Resolution that the map is low-pass filtered to [Å], which would be that of the analysis. |
+| `--threshold` | 0.2 | Share of the maximum of the filtered map above which a voxel belongs to the particle. |
+| `--dilation` | twice the resolution | Width of the margin added around the particle [Å]. |
 
 The same from Python:
 
