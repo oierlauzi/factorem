@@ -14,6 +14,7 @@ from ._device import resolve_device
 from .embedding import Embedder, ProbabilisticPCA, embed_directions
 from .geometry import group_by_direction, sample_directions
 from .io.images import load_images
+from .masking import SolventMask
 from .merging import merge_directions, principal_components
 from .particles import Particles
 from .synchronization import CommonLineSynchronizer, Synchronizer
@@ -45,7 +46,8 @@ class Design:
     """Order of the polynomial that models how the mean image changes with
     the view within a cone."""
     mask_scale: float = 1.25
-    """Diameter of the circular mask over that of the particle."""
+    """Diameter of the sphere that stands for the solvent mask when none
+    is given, over that of the particle."""
     min_components: int = 10
     """Fewest components to analyse each direction with, however few are
     asked for: the leading ones are better told apart with some more
@@ -75,6 +77,7 @@ def analyze(
     diameter: float,
     resolution: float = 16.0,
     components: int = 6,
+    mask: SolventMask | None = None,
     design: Design | None = None,
     embedder: Embedder | None = None,
     synchronizer: Synchronizer | None = None,
@@ -93,6 +96,8 @@ def analyze(
         diameter: Diameter of the particle [A].
         resolution: Resolution of the analysis [A].
         components: How many coordinates to give each particle.
+        mask: Where in the box the particle may be. Defaults to a sphere
+            somewhat wider than the particle.
         design: The constants of the analysis.
         embedder: What embeds the particles of a direction. Defaults to
             `ProbabilisticPCA`. `MahalanobisMDS` goes by the distances
@@ -133,6 +138,13 @@ def analyze(
     )
     logger.info('Read the images in %.0f s', time.monotonic() - start)
 
+    if mask is None:
+        mask = SolventMask.sphere(
+            0.5 * design.mask_scale * diameter,
+            stack.box_size,
+            stack.pixel_size,
+        )
+
     shannon_angle = resolution / diameter
     internal = max(components, design.min_components)
     groups = group_by_direction(
@@ -154,7 +166,7 @@ def analyze(
         particles,
         groups,
         resolution=resolution,
-        mask_diameter=design.mask_scale * diameter,
+        mask=mask,
         components=internal,
         embedder=embedder,
         view_order=design.view_order,

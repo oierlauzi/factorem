@@ -26,6 +26,7 @@ from .geometry import (
     sample_directions,
 )
 from .io import ImageStack, StarDataset, StarFormatError, load_images
+from .masking import SolventMask
 from .merging import merge_directions, principal_components
 from .particles import CtfParameters, Particles
 from .pipeline import Design, Embedding, analyze
@@ -53,6 +54,7 @@ __all__ = [
     'MahalanobisMDS',
     'Particles',
     'ProbabilisticPCA',
+    'SolventMask',
     'StarDataset',
     'StarFormatError',
     'Synchronizer',

@@ -55,6 +55,7 @@ directions it was analysed with.
 | `--diameter` | required | Diameter of the particle [Å]. |
 | `--resolution` | 16 | Resolution of the analysis [Å]. |
 | `--components` | 6 | Coordinates to give each particle. |
+| `--mask` | a sphere 1.25 times as wide as the particle | MRC file with a solvent mask, in the frame of the consensus map: a volume above half of its maximum where the particle may be. Each projection direction is analysed within the shadow that the mask casts along it. The mask is resampled to the particles by the voxel size of its header. |
 | `--embedding` | `ppca` | How the particles of each direction are embedded: `ppca`, by a probabilistic PCA with the CTF in its model, or `mahalanobis-mds`, by the multidimensional scaling of the Mahalanobis distances between the images. |
 | `--synchronization` | `common-lines` | How the directions are brought to a common frame: `common-lines`, by the common lines of their eigenimages, or `burer-monteiro`, by the particles they share. |
 | `--root` | working directory | Directory that the images named in the STAR file are relative to. |

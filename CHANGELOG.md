@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `factorem analyze --mask` takes a solvent mask, an MRC volume in the
+  frame of the consensus map. The images of each projection direction are
+  then analysed within the shadow that the mask casts along it, in place
+  of the disc of a sphere around the particle, which stays the default.
+
 ## 0.1.0
 
 The first release: a rewrite from scratch of what was in this repository,

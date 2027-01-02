@@ -80,6 +80,15 @@ def _add_analyze(commands: Any, shared: argparse.ArgumentParser) -> None:
         help='Coordinates to give each particle (default: %(default)s).',
     )
     parser.add_argument(
+        '--mask',
+        metavar='PATH',
+        help='MRC file with a solvent mask: a volume, in the frame of the '
+        'consensus map, that is above half of its maximum where the '
+        'particle may be. It is resampled to the particles by the voxel '
+        'size of its header (default: a sphere 1.25 times as wide as the '
+        'particle).',
+    )
+    parser.add_argument(
         '--embedding',
         choices=EMBEDDINGS,
         default=EMBEDDINGS[0],
@@ -120,6 +129,7 @@ def _add_analyze(commands: Any, shared: argparse.ArgumentParser) -> None:
 def _analyze(args: argparse.Namespace) -> int:
     from .embedding import Embedder, MahalanobisMDS, ProbabilisticPCA
     from .io import StarDataset, StarFormatError
+    from .masking import SolventMask
     from .pipeline import analyze
     from .synchronization import (
         BurerMonteiroSynchronizer,
@@ -139,11 +149,13 @@ def _analyze(args: argparse.Namespace) -> int:
     )
     try:
         dataset = StarDataset.read(args.input, root=args.root)
+        mask = SolventMask.read(args.mask) if args.mask else None
         embedding = analyze(
             dataset.particles,
             diameter=args.diameter,
             resolution=args.resolution,
             components=args.components,
+            mask=mask,
             embedder=embedder,
             synchronizer=synchronizer,
             device=args.device,

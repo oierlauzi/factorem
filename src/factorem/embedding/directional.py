@@ -34,6 +34,7 @@ from ..imaging import (
     view_offsets,
 )
 from ..io.images import ImageStack
+from ..masking import SolventMask, depth_grid, shadow
 from ..particles import Particles
 from .base import Embedder
 from .ppca import ProbabilisticPCA
@@ -83,9 +84,11 @@ class DirectionalEmbedding:
 class _Constants(NamedTuple):
     """What all the directions share, on the device."""
 
-    mask: jax.Array
-    background: jax.Array
-    background_gain: jax.Array
+    distance: jax.Array
+    points: jax.Array
+    limit: jax.Array
+    edge: jax.Array
+    outer: jax.Array
     indices: jax.Array
     frequencies: jax.Array
     multiplicity: jax.Array
@@ -96,22 +99,22 @@ def _make_constants(
     stack: ImageStack,
     band: FourierBand,
     resolution: float,
-    mask_diameter: float,
+    mask: SolventMask,
     device: jax.Device,
 ) -> _Constants:
     size = stack.box_size
     edge = resolution / stack.pixel_size
-    radius = min(0.5 * mask_diameter / stack.pixel_size, 0.5 * size - 2 * edge)
-    if radius <= 0.0:
+    # The shadow of the mask is cut at the largest disc that leaves a
+    # background around it within what every in-plane rotation keeps
+    # inside of the image.
+    limit = 0.5 * size - 2 * edge
+    if limit <= 0.0:
         raise ValueError(
             f'A box of {size * stack.pixel_size:.0f} A is too small to '
             f'analyse at a resolution of {resolution:.0f} A.'
         )
-    # The background is what is left of the largest disc that every in-plane
-    # rotation keeps inside of the image.
-    mask = soft_disc(size, radius, edge)
-    background = soft_disc(size, 0.5 * size - edge, edge) - mask
-    gain = np.square(mask).sum() / np.square(background).sum()
+    distance = mask.on_grid(size, stack.pixel_size)
+    outer = soft_disc(size, 0.5 * size - edge, edge)
 
     box = size * stack.pixel_size
 
@@ -120,9 +123,11 @@ def _make_constants(
         return on_device
 
     return _Constants(
-        mask=put(mask, np.float32),
-        background=put(background, np.float32),
-        background_gain=put(gain, np.float32),
+        distance=put(distance, np.float32),
+        points=put(depth_grid(size), np.float32),
+        limit=put(np.asarray(limit), np.float32),
+        edge=put(np.asarray(edge), np.float32),
+        outer=put(outer, np.float32),
         indices=put(band.indices, np.int32),
         frequencies=put(band.frequencies / box, np.float32),
         multiplicity=put(band.multiplicity, np.float32),
@@ -192,13 +197,16 @@ def _to_band(image: jax.Array, indices: jax.Array) -> jax.Array:
 def _image_features(
     frame: jax.Array,
     constants: _Constants,
+    support: jax.Array,
     particle: tuple[jax.Array, jax.Array, jax.Array],
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     image, rotation, ctf_parameters = particle
     matrix = in_plane_rotations(frame, rotation)
     aligned = transform_image(image, matrix)
-    signal = _to_band(aligned * constants.mask, constants.indices)
-    background = _to_band(aligned * constants.background, constants.indices)
+    signal = _to_band(aligned * support, constants.indices)
+    background = _to_band(
+        aligned * (constants.outer - support), constants.indices
+    )
 
     # The image was transformed and its CTF with it: the coefficient at k
     # of the aligned image is the one at M^T k of the original.
@@ -227,8 +235,19 @@ def _embed_group(
     shell_count: int,
 ) -> tuple[jax.Array, jax.Array]:
     valid = (jnp.arange(len(images)) < count).astype(images.dtype)
+    # The particle is looked for within the shadow that the mask casts
+    # along this direction, and the background is the rest of the image.
+    support = shadow(
+        constants.distance,
+        constants.points,
+        frame,
+        constants.limit,
+        constants.edge,
+    )
+    background = constants.outer - support
+    gain = jnp.sum(jnp.square(support)) / jnp.sum(jnp.square(background))
     signal, transfer, power, offsets = jax.lax.map(
-        partial(_image_features, frame, constants),
+        partial(_image_features, frame, constants, support),
         (images, rotations, ctf_parameters),
         batch_size=_GRAIN,
     )
@@ -240,7 +259,7 @@ def _embed_group(
     # through. Dividing by it leaves unit variance in the real and in the
     # imaginary part of each coefficient.
     power = jnp.sum(power * valid[:, None], axis=0) / jnp.sum(valid)
-    noise = constants.background_gain * _shell_average(
+    noise = gain * _shell_average(
         power, constants.multiplicity, constants.shells, shell_count
     )
     weight = jnp.sqrt(constants.multiplicity)
@@ -286,7 +305,7 @@ def embed_directions(
     groups: DirectionGroups,
     *,
     resolution: float,
-    mask_diameter: float,
+    mask: SolventMask,
     components: int,
     embedder: Embedder | None = None,
     view_order: int = 2,
@@ -304,8 +323,9 @@ def embed_directions(
         particles: The particles.
         groups: The projection directions and their particles.
         resolution: Resolution of the analysis [A].
-        mask_diameter: Diameter of the circular mask on the images [A].
-            Beyond it lies the background, which the noise is measured on.
+        mask: Where in the box the particle may be. The images of each
+            direction are analysed within its shadow along it. Beyond it
+            lies the background, which the noise is measured on.
         components: How many coordinates to give each particle.
         embedder: What embeds the particles of a direction. Defaults to
             `ProbabilisticPCA`.
@@ -324,7 +344,7 @@ def embed_directions(
         embedder = ProbabilisticPCA()
     device = resolve_device(device)
     band = make_fourier_band(stack.box_size, stack.pixel_size / resolution)
-    constants = _make_constants(stack, band, resolution, mask_diameter, device)
+    constants = _make_constants(stack, band, resolution, mask, device)
     rotations = jax.device_put(particles.rotations.astype(np.float32), device)
     ctf_parameters = jax.device_put(
         particles.ctf.as_array().astype(np.float32), device
