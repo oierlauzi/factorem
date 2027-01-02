@@ -78,7 +78,8 @@ def _covariances(mixture: GaussianMixture) -> np.ndarray:
     if mixture.covariance_type == 'diag':
         return np.stack([np.diag(diagonal) for diagonal in kept])
     if mixture.covariance_type == 'spherical':
-        return kept[:, None, None] * np.eye(dimensions)
+        spherical: np.ndarray = kept[:, None, None] * np.eye(dimensions)
+        return spherical
     return kept
 
 

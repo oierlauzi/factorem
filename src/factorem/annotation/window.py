@@ -435,7 +435,7 @@ class AnnotationWindow:
         # The square root makes the noise of the counts as strong at every
         # density.
         self._density.set_norm(
-            PowerNorm(0.5, vmin=0.0, vmax=max(float(counts.max()), 1.0))
+            PowerNorm(0.5, vmin=0.0, vmax=max(float(np.max(counts)), 1.0))
         )
         self._binned = view
         return True
